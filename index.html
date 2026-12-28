@@ -2587,7 +2587,7 @@
                 React.createElement('div',{style:{height:'500px'},className:'w-full'},React.createElement('canvas',{ref:chartRef3}))
             );
         }
-        function CompareGrowthChart({ mainCreature, allCreatures, idealCurve, onToggleIdealCurve, growthTable, growthTarget }) {
+        function CompareGrowthChart({ mainCreature, allCreatures, idealCurve, onToggleIdealCurve, growthTable, growthTarget, refSize, refWeight }) {
             const chartRef = useRef(null);
             const chartInstance = useRef(null);
             const [compareIds, setCompareIds] = useState([]);
@@ -2595,6 +2595,38 @@
             const otherCreatures = allCreatures.filter(c => c.id !== mainCreature.id && c.history.length > 0);
             const availableToAdd = otherCreatures.filter(c => !compareIds.includes(c.id));
             const canAddMore = compareIds.length < COMPARE_COLORS.length - 1;
+
+            // ---- 比較個体の一覧表（並び替え・先頭行列固定） ----
+            const [cmpSort, setCmpSort] = useState({ key: null, direction: 'asc' });
+            const cmpRows = useMemo(() => {
+                return otherCreatures.map(c => {
+                    const last = c.history.length > 0 ? c.history[c.history.length - 1] : null;
+                    const es = parseFloat(String(c.emergenceSize || '').replace(/[^0-9.]/g, ''));
+                    let days = null;
+                    if (c.hatchDate && c.hatchDate !== '-' && c.emergenceDate && c.emergenceDate !== '-') {
+                        const a = new Date(c.hatchDate), b = new Date(c.emergenceDate);
+                        if (!isNaN(a.getTime()) && !isNaN(b.getTime()) && b >= a) days = Math.round((b - a) / 86400000);
+                    }
+                    const w = last ? parseFloat(String(last.size || '').replace(/[^0-9.]/g, '')) : NaN;
+                    const rate = calcGrowthRate(c.hatchDate, last, buildGrowthTableFromStats(allCreatures, c.alias, Number(growthTarget) || 80, c.id, refSize, refWeight));
+                    return { c, emergenceSize: isNaN(es) || es <= 0 ? null : es, emergenceDays: days, weight: isNaN(w) || w <= 0 ? null : w, rate: rate };
+                });
+            }, [allCreatures, mainCreature.id, growthTarget, refSize, refWeight]);
+            const sortedCmpRows = useMemo(() => {
+                if (!cmpSort.key) return cmpRows;
+                const dir = cmpSort.direction === 'asc' ? 1 : -1;
+                return [...cmpRows].sort((x, y) => {
+                    if (cmpSort.key === 'name') return String(x.c.name).localeCompare(String(y.c.name), 'ja', { numeric: true }) * dir;
+                    const a = x[cmpSort.key], b = y[cmpSort.key];
+                    if (a === null && b === null) return 0;
+                    if (a === null) return 1;
+                    if (b === null) return -1;
+                    return (a - b) * dir;
+                });
+            }, [cmpRows, cmpSort]);
+            const clickCmpSort = (k) => setCmpSort(p => ({ key: k, direction: p.key === k && p.direction === 'asc' ? 'desc' : 'asc' }));
+            const cmpArrow = (k) => cmpSort.key === k ? (cmpSort.direction === 'asc' ? ' ▲' : ' ▼') : '';
+            const cmpCols = [{ k: 'emergenceSize', l: '羽化サイズ' }, { k: 'emergenceDays', l: '羽化日数' }, { k: 'weight', l: '体重' }, { k: 'rate', l: '成長率' }];
 
             const addCompare = (id) => {
                 if (!id || compareIds.includes(id) || !canAddMore) return;
@@ -2778,11 +2810,40 @@
                      </div>
                     {otherCreatures.length > 0 && (
                         <div className="mb-3 space-y-2">
-                            <select value="" onChange={e => { addCompare(e.target.value); }} disabled={!canAddMore}
-                                className="w-full bg-neutral-800 border border-neutral-600 text-white text-xs rounded px-2 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:border-emerald-500">
-                                <option value="">{canAddMore ? (availableToAdd.length > 0 ? '比較個体を選択...' : '（追加できる個体なし）') : `最大${COMPARE_COLORS.length - 1}個体まで`}</option>
-                                {availableToAdd.map(c => (<option key={c.id} value={c.id}>{c.name}（{c.generation} / {c.alias || '—'}）</option>))}
-                            </select>
+                            <p className="text-[10px] text-neutral-400">{canAddMore ? '見出しタップで並び替え / 行タップで比較に追加' : `最大${COMPARE_COLORS.length - 1}個体まで（行タップで解除）`}</p>
+                            <div className="overflow-auto rounded border border-neutral-800" style={{ maxHeight: 260 }}>
+                                <table className="text-[11px] whitespace-nowrap" style={{ borderCollapse: 'separate', borderSpacing: 0, minWidth: '100%' }}>
+                                    <thead>
+                                        <tr>
+                                            <th onClick={() => clickCmpSort('name')} className="p-2 text-left cursor-pointer" style={{ position: 'sticky', top: 0, left: 0, zIndex: 30, backgroundColor: '#262626', borderBottom: '1px solid #404040', borderRight: '1px solid #404040', minWidth: 110 }}>個体名{cmpArrow('name')}</th>
+                                            {cmpCols.map(col => (
+                                                <th key={col.k} onClick={() => clickCmpSort(col.k)} className="p-2 text-center cursor-pointer" style={{ position: 'sticky', top: 0, zIndex: 20, backgroundColor: '#262626', borderBottom: '1px solid #404040', minWidth: 84 }}>{col.l}{cmpArrow(col.k)}</th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {sortedCmpRows.map(r => {
+                                            const c = r.c;
+                                            const ci = compareIds.indexOf(c.id);
+                                            const isSel = ci >= 0;
+                                            const color = isSel ? COMPARE_COLORS[ci + 1] : null;
+                                            const rowBg = isSel ? '#1f2a26' : '#171717';
+                                            const disabled = !isSel && !canAddMore;
+                                            return (
+                                                <tr key={c.id} className="cursor-pointer" style={{ opacity: disabled ? 0.4 : 1 }} onClick={() => { if (isSel) removeCompare(c.id); else addCompare(c.id); }}>
+                                                    <td className="p-2 font-bold" style={{ position: 'sticky', left: 0, zIndex: 10, backgroundColor: rowBg, borderBottom: '1px solid #262626', borderRight: '1px solid #404040', color: isSel ? color.text : '#d4d4d4' }}>
+                                                        <span style={{ width: 8, height: 8, borderRadius: '50%', display: 'inline-block', marginRight: 6, backgroundColor: isSel ? color.border : 'transparent', border: isSel ? 'none' : '1px solid #525252' }}></span>{c.name}
+                                                    </td>
+                                                    <td className="p-2 text-center" style={{ backgroundColor: rowBg, borderBottom: '1px solid #262626' }}>{r.emergenceSize !== null ? `${r.emergenceSize}mm` : '-'}</td>
+                                                    <td className="p-2 text-center" style={{ backgroundColor: rowBg, borderBottom: '1px solid #262626' }}>{r.emergenceDays !== null ? `${r.emergenceDays}日` : '-'}</td>
+                                                    <td className="p-2 text-center" style={{ backgroundColor: rowBg, borderBottom: '1px solid #262626' }}>{r.weight !== null ? `${r.weight}g` : '-'}</td>
+                                                    <td className="p-2 text-center" style={{ backgroundColor: rowBg, borderBottom: '1px solid #262626' }}><GrowthRateSpan rate={r.rate} /></td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
                             {compareIds.length > 0 && (
                                 <div className="flex flex-wrap gap-1.5">
                                     {compareIds.map((cid, idx) => {
@@ -3076,7 +3137,7 @@
                         </div>
                     </div>
 
-                    <CompareGrowthChart mainCreature={form} allCreatures={allForChart} idealCurve={showIdealCurve} onToggleIdealCurve={() => setShowIdealCurve(v => !v)} growthTable={growthTable} growthTarget={growthTarget} />
+                    <CompareGrowthChart mainCreature={form} allCreatures={allForChart} idealCurve={showIdealCurve} onToggleIdealCurve={() => setShowIdealCurve(v => !v)} growthTable={growthTable} growthTarget={growthTarget} refSize={growthRefSize} refWeight={growthRefWeight} />
 
                     {/* 累積F値 */}
                     <div className="bg-neutral-900 p-6 rounded-xl border border-neutral-700 mt-4 text-white shadow-2xl space-y-3">
